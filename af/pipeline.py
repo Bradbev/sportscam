@@ -55,8 +55,10 @@ def game_entries(game):
         why = {"board only": "scoreboard changed, no centre faceoff seen after",
                "play only": "centre faceoff after end-zone play, scoreboard didn't change",
                "confirmed": "goal from play (no scoreboard)"}[gl["status"]]
+        # "end" and "period": the app re-derives the team from play goals' end if the period is fixed
         out.append({"kind": "goal", "t": gl["t"], "t0": gl["t"] - 12000, "t1": gl["t"] + 5000, "team": gl["team"],
-                    "scored": scored, "reason": f"{'goal' if scored else 'possible goal'}: {why}"})
+                    "end": gl["end"] if gl["side"] is None else None,
+                    "period": gameinfo.period_of(game["periods"], gl["t"]), "scored": scored, "reason": f"{'goal' if scored else 'possible goal'}: {why}"})
     for f in game["centre_faceoffs"]:
         out.append({"kind": "faceoff", "t0": f["t"] - 25000, "t1": f["t"] + 3000,
                     "reason": "centre-ice faceoff with no goal or period start: a missed goal?"})

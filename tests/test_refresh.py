@@ -2,7 +2,7 @@
 from camerapath import CameraPath
 from cameratarget import CameraTarget
 from gamestate import GameState
-from review import apply_goal, goal_bookmarks, legacy_goal_changes, refresh_path
+from review import apply_goal, apply_period, goal_bookmarks, legacy_goal_changes, period_bookmarks, refresh_path
 
 
 def auto_path(n_s, score_from=None):
@@ -57,3 +57,37 @@ def test_typed_in_goal_near_a_board_goal_is_not_counted_twice():
     new = auto_path(100, score_from=30)  # the board's goal at 30 s
     kept, dropped = drop_known_goals([(31000.0, 1, 1), (95000.0, 0, 1)], new)
     assert dropped == [(31000.0, 1, 1)] and kept == [(95000.0, 0, 1)]
+
+
+def test_period_change_survives_a_refresh_and_rebuilds_bookmarks():
+    old = auto_path(100)
+    apply_period(old, 60000, +1)  # the auto path missed the second period at 60 s
+    assert old[59].game_state.period == 1 and old[60].game_state.period == 2
+    new = refresh_path(old, auto_path(120), period_changes=[(60000, 1)])
+    assert new[59].game_state.period == 1 and new[119].game_state.period == 2
+    marks = period_bookmarks(new, [(1.0, "bookmark"), (2.0, "period - 2")])
+    assert marks == [(1.0, "bookmark"), (60000.0, "period - 2")]
+
+
+def test_apply_period_never_goes_below_one():
+    t = auto_path(5)
+    apply_period(t, 2000, -1)
+    assert t[4].game_state.period == 1
+
+
+def test_play_goal_changes_side_when_a_missed_period_is_fixed():
+    from review import goal_team, period_at, score_step
+    path = auto_path(120)
+    e = {"kind": "goal", "t": 90000.0, "team": 0, "end": "right", "period": 1, "reason": "possible goal: ..."}
+    assert goal_team(e, path) == 0
+    apply_period(path, 60000, +1)  # autotrack missed period 2 at 60 s
+    assert period_at(path, 90000.0) == 2
+    assert goal_team(e, path) == 1  # same end, other team in period 2
+    board = dict(e, end=None)  # a scoreboard goal's team doesn't depend on the period
+    assert goal_team(board, path) == 0
+    # legacy entry (no "end"/"period"): autotrack's period from the recorded changes
+    legacy = {"kind": "goal", "t": 90000.0, "team": 0, "reason": "possible goal: centre faceoff after end-zone play, ..."}
+    assert goal_team(legacy, path, [(60000, 1)]) == 1
+    assert score_step(path, 90000.0) is None
+    apply_goal(path, 90000.0, 0, +1)
+    assert score_step(path, 90000.0) == 0 and score_step(path, 91000.0) is None

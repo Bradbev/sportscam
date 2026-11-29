@@ -17,8 +17,9 @@ import gamestate
 from highlight import Highlights
 import logo_player
 from util import rotate_image, rotate_image_crop, rotate_point
-from review import (LEAD_IN_MS, PAUSE_AFTER_MS, REVIEW_JSON, ReviewSession, apply_goal, drop_known_goals, goal_bookmarks,
-                    is_auto, legacy_goal_changes, refresh_path)
+from review import (LEAD_IN_MS, PAUSE_AFTER_MS, REVIEW_JSON, ReviewSession, apply_goal, apply_period, drop_known_goals,
+                    goal_bookmarks, goal_from_play, goal_team, is_auto, legacy_goal_changes, period_at,
+                    period_bookmarks, refresh_path, score_step)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("basepath", help="Base path to begin video processing from")
@@ -35,7 +36,7 @@ args = parser.parse_args()
 
 def show_keys():
     print("Period Control")
-    print("\tp/P - increment/decrement current period")
+    print("\tp/P - increment/decrement current period (review mode: from here on)")
 
     print("Score Control")
     print("\t[{ - inc/dec left score")
@@ -310,6 +311,7 @@ class Processor:
 
         self.review_done = loaded.get("review_done", []) if loaded is not None else []
         self.goal_changes = list(loaded.get("review_goal_changes", [])) if loaded is not None else []
+        self.period_changes = list(loaded.get("review_period_changes", [])) if loaded is not None else []
         self.auto_path_created = loaded.get("auto_path_created") if loaded is not None else None
 
         # autotrack.py writes its path to a sidecar.  Take it while this game has no camera
@@ -365,14 +367,16 @@ class Processor:
                         print(f"  your goal at {ms_str(t)} is already in the auto path (scoreboard); not added twice")
                 n_edits = sum(not is_auto(c) for c in targets)
                 self.camera_path.camera_targets = refresh_path(targets, auto["camera_path"].camera_targets,
-                                                               self.goal_changes)
+                                                               self.goal_changes, self.period_changes)
                 own = [b for b in self.bookmark_times_ms if not b[1].startswith(("goal", "period"))]
                 periods = [b for b in auto.get("bookmark_times_ms", []) if b[1].startswith("period")]
                 self.bookmark_times_ms = goal_bookmarks(self.camera_path.camera_targets, own + periods)
+                if self.period_changes:
+                    self.bookmark_times_ms = period_bookmarks(self.camera_path.camera_targets, self.bookmark_times_ms)
                 self.auto_path_created = created
                 final = self.camera_path.camera_targets[-1].game_state
                 print(f"Refreshed the auto path from {AUTO_PATH_PKL} ({created}): kept {n_edits} edits and "
-                      f"{len(self.goal_changes)} goal changes; score now {final.score[0]}-{final.score[1]}")
+                      f"{len(self.goal_changes)} goal and {len(self.period_changes)} period changes; score now {final.score[0]}-{final.score[1]}")
 
         self.review = None
         self.review_available = path.exists(path.join(path.dirname(self.filename), REVIEW_JSON))
@@ -386,6 +390,7 @@ class Processor:
         for e in self.review.entries:
             if e.get("kind") == "cut" and any(abs(t - e["t0"]) < 30000 for t in cuts):
                 self.review.done.add(e["t0"])
+        self.sync_goal_entries()  # also fixes goals left on the wrong side by a period fix before this
         print(f"Review: {len(self.review.entries)} items in {REVIEW_JSON}")
 
     def load_camera_config_pickle(self, pkl):
@@ -428,6 +433,7 @@ class Processor:
             "highlights":self.highlights,
             "review_done": sorted(self.review.done) if self.review is not None else self.review_done,
             "review_goal_changes": self.goal_changes,
+            "review_period_changes": self.period_changes,
             "auto_path_created": self.auto_path_created,
             # processing state
             "rendered" : writeOutputFile and finished,
@@ -493,6 +499,32 @@ class Processor:
         self.bookmark_times_ms = goal_bookmarks(self.camera_path.camera_targets, self.bookmark_times_ms)
         self.goal_changes.append((t, team, delta))
 
+    def adjust_period(self, t, delta):
+        """Move the path from time t on into the next (+1) or previous (-1) period, rewrite the
+        period bookmarks to match, and remember it so a refreshed auto path keeps it."""
+        apply_period(self.camera_path.camera_targets, t, delta)
+        self.bookmark_times_ms = period_bookmarks(self.camera_path.camera_targets, self.bookmark_times_ms)
+        self.period_changes.append((t, delta))
+        if self.review is not None:
+            self.sync_goal_entries()
+        _, _, nxt = self.camera_path.get_camera_at_time(t)
+        self.game_state = nxt.game_state.copy()
+
+    def sync_goal_entries(self):
+        """Goal entries' scored state from the path, and goals from play that are scored moved
+        to the side the path's period now says (autotrack chose it for the period it saw)."""
+        targets = self.camera_path.camera_targets
+        for e in self.review.entries:
+            if e.get("kind") != "goal":
+                continue
+            step = score_step(targets, e["t"])
+            e["scored"] = step is not None
+            want = goal_team(e, targets, self.period_changes)
+            if step is not None and step != want and goal_from_play(e):
+                self.adjust_goal(e["t"], step, -1)
+                self.adjust_goal(e["t"], want, +1)
+                print(f"goal at {ms_str(e['t'])} moved to the other side (period {period_at(targets, e['t'])})")
+
     def handle_review_keys(self, key, frame_time):
         """Review-mode keys; returns True when the key was handled here."""
         r = self.review
@@ -522,13 +554,15 @@ class Processor:
             if kind == "cut" and e["t0"] not in r.done:
                 cut(e["t0"], e["t1"])
             if kind == "goal" and not e.get("scored") and e["t0"] not in r.done:
-                self.adjust_goal(e["t"], e["team"], +1)
+                self.adjust_goal(e["t"], goal_team(e, self.camera_path.camera_targets, self.period_changes), +1)
                 e["scored"] = True
             r.accept()
             return True
         if key == 8:  # Backspace: no
             if kind == "goal" and e.get("scored"):
-                self.adjust_goal(e["t"], e["team"], -1)
+                targets = self.camera_path.camera_targets
+                step = score_step(targets, e["t"])
+                self.adjust_goal(e["t"], step if step is not None else goal_team(e, targets, self.period_changes), -1)
                 e["scored"] = False
             if kind in ("goal", "cut"):
                 r.accept()
@@ -557,6 +591,9 @@ class Processor:
             if self.auto_record:
                 self.paused = False
                 r.record_from = frame_time - 1
+            return True
+        if key in (ord('p'), ord('P')):  # a missed (or wrong) period start: the period changes from here on
+            self.adjust_period(frame_time, 1 if key == ord('p') else -1)
             return True
         score_keys = {ord('['): ((1, 0), 1), ord('{'): ((1, 0), -1), ord(']'): ((0, 1), 1), ord('}'): ((0, 1), -1)}
         if key in score_keys:  # the score changes from here on, not just on the next recorded point
