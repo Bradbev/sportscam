@@ -170,3 +170,92 @@ The debug video now draws everything per box: box colour is that frame's class (
 referee, grey = unknown), and a number appears only on boxes carrying a carried-over read.
 Videos for 1010–1070 s: `debug_eiou_x6_b75_1010_1070.mp4` (uncut, shows the #40 swap) and
 `debug_bytetrack_split_1010_1070.mp4`.
+
+## Round 3: same-team swaps, with appearance
+
+Colour can't see a swap between teammates. This round tried a generic appearance embedding to
+find and fix them at contacts.
+
+- **`python -m pt.embed CACHE`**: an embedding per box from full-resolution crops (252×112),
+  DINOv2 ViT-S/14, frozen: no person-ReID training, no fine-tuning. 316k boxes, 22 min (5.7 fps;
+  the decode is the cost, as in pass 1).
+- **`python -m pt.swaps CACHE TRACKER --mode fix|cut|both`**: contacts are episodes where two
+  same-team tracked boxes overlap (IoU ≥ 0.3). For each, each track's mean embedding comes from
+  the nearest *clean* boxes (overlapping no other box by more than 0.1; up to 1.5 s worth,
+  within 5 s) before and after. If the crossed match beats the straight one by 0.03 it's a
+  swap. It also handles a track that starts or ends in the contact (one in, two out; two in,
+  one out). `fix` exchanges the tails on a swap; `cut` cuts both tracks at swaps and at
+  contacts it can't decide; `both` fixes swaps and cuts undecided ones. Each contact is logged
+  with its scores and, from carried-over numbers, its truth (`swaps_<tracker>_<mode>.json`).
+
+### Can a frozen embedding tell teammates apart?
+
+From labelled boxes only (near the camera):
+
+| | similarity, 10th / 50th / 90th percentile |
+|---|---|
+| single boxes, same player, > 2 s apart (10 s test clip) | 0.54 / 0.73 / 0.84 |
+| single boxes, teammates | 0.39 / 0.62 / 0.76 |
+| 1.5 s window means, same player | 0.56 / 0.83 / 0.96 |
+| 1.5 s window means, teammates | 0.54 / 0.75 / 0.87 |
+
+The nearest teammate box (> 2 s apart) is the right player 62% of the time (chance ~17%).
+Window means separate same player from teammate with an AUC of only 0.64. But a decision at a
+contact compares before and after within a few seconds, where pose, lighting and place barely
+change. Simulated with clean windows of two labelled teammates 1.5–6 s apart, **98% of
+swap-or-not decisions are right.** The signal is there when clean views exist.
+
+### At real contacts
+
+ByteTrack (colour-cut) has 671 same-team contacts in 5 minutes:
+
+| where | contacts | decided | undecided (no clean views on some side) | a track starts or ends in it |
+|---|---|---|---|---|
+| ice | 251 | 115 | 113 | 23 |
+| boards (between ice and bench) | 135 | 21 | 98 | 16 |
+| bench | 285 | 17 | 238 | 30 |
+
+- **Most contacts can't be decided:** the players stay overlapped for seconds either side,
+  above all on the benches, so there are no clean views to compare.
+- **Real same-team swaps at contacts are rare for ByteTrack.** Of ~180 contacts where
+  carried-over numbers are known on both sides, 4 were swaps. (A first truth rule also counted
+  hand-offs, one track ending as another starts on the same player, as swaps. Those are
+  breaks.)
+- **Decisions are unreliable where they're made.** On the ice all 17 checkable non-swaps were
+  kept, correctly. But of the 12 ice swaps it called (checked by eye; no numbers there), about
+  3 look right (e.g. Wookies #63 at the bench at 1026.9 s), 2–3 look wrong (one hands a
+  skater's track to the Sharks goalie), and the rest can't be told from the crops. At the
+  boards and bench, 5 of its swaps were checkably wrong. Several "swaps" were a second,
+  duplicate box on the same player ending in the contact.
+
+### End to end
+
+| Tracks | swaps (carried-over numbers) | team swaps | breaks/min Sharks | breaks/min Wookies | median on-ice track |
+|---|---|---|---|---|---|
+| ByteTrack, colour-cut | 3 | 0 | 16.8 | 20.8 | 7.2 s |
+| + fix swaps by appearance | **9** | 1 | 16.4 | 20.6 | 7.4 s |
+| + cut at swaps and undecided contacts | 2 | 0 | 24.4 | 25.8 | 5.9 s |
+| + fix swaps, cut undecided | 5 | 1 | 22.3 | 25.4 | 6.3 s |
+| eiou +60%, colour-cut | 12 | 0 | 12.6 | 16.6 | 10.0 s |
+| + fix swaps by appearance | **15** | 0 | 12.6 | 16.5 | 10.0 s |
+| + cut at swaps and undecided contacts | 4 | 0 | 22.4 | 24.0 | 6.5 s |
+| + fix swaps, cut undecided | 9 | 0 | 20.8 | 22.2 | 6.9 s |
+
+### What this says
+
+1. **Fixing swaps inside tracking with a frozen embedding makes things worse** (3 → 9 swaps for
+   ByteTrack, 12 → 15 for eiou). Wrong fixes outnumber right ones, and a wrong fix is a new
+   swap.
+2. **Cutting at uncertain contacts works, but costs as much as it saves.** eiou cut that way
+   gets to 4 swaps at 22–24 breaks/min, no better than plain colour-cut ByteTrack (3 swaps at
+   17–21). The cheapest clean tracklets are still **ByteTrack + colour cut**, with few teammate
+   swaps near the camera (3 in 5 minutes).
+3. **So teammate identity belongs in the joining step, not in the tracker.** There it's a
+   choice among the ~5 players of a team on the ice, over whole tracklets, with number reads
+   as anchors, and appearance is one cost among several (gap, motion, head count), not the
+   only evidence at one contact.
+4. **A frozen generic embedding is weak for teammates** (window AUC 0.64). For the joining
+   step it should be fine-tuned on the game itself: positives along a tracklet, negatives from
+   same-team players seen in the same frame. That needs no labels.
+5. **Not measured:** teammate swaps on the far side, where there are no numbers. The far-ice
+   truth task still stands.
