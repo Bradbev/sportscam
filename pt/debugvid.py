@@ -2,9 +2,13 @@
 
   python -m pt.debugvid CACHE TRACKER OUT.mp4 [--start S --end S] [--tail 2]
 
-Boxes are coloured by team (light blue = A, red = B, grey = other), labelled with the track id
-and, where the bench spike's labels reach, the carried-over identity. Each track's feet trail
-over the last --tail seconds shows its motion; a trail that jumps or changes colour is a swap.
+Everything drawn is per box, in that frame; nothing is filled in from elsewhere on the track:
+  - box colour: that box's own jersey class (pt.split.box_class): light blue = Sharks (A),
+    red = Wookies (B), white = referee, grey = unknown;
+  - label: the track id, plus a jersey number only on boxes that carry a carried-over read from
+    the bench spike's labels.
+Each track's feet trail over the last --tail seconds is drawn in the colour of the track's
+current box, so a trail that jumps, or a track whose box colour flips, is a swap.
 """
 
 import argparse
@@ -14,10 +18,9 @@ import sys
 import cv2
 import numpy as np
 
-from st.teams import classify
 from .score import Cache, transfer_labels
 
-COL = {"A": (235, 200, 80), "B": (60, 60, 230), "other": (160, 160, 160)}
+COL = {"A": (235, 200, 80), "B": (60, 60, 230), "R": (255, 255, 255), "u": (140, 140, 140)}
 
 
 def main():
@@ -33,14 +36,6 @@ def main():
     c = Cache(args.cache)
     tid = np.load(f"{args.cache}/tid_{args.tracker}.npy")
     ident = transfer_labels(c, args.labels)
-    team = {}
-    name = {}
-    for k in np.unique(tid[tid >= 0]):
-        r = tid == k
-        team[k] = classify(np.median(c.hsv[r], axis=0))
-        ids = [x for x in ident[r] if x]
-        if ids:
-            name[k] = max(set(ids), key=ids.count)
     fps, start = c.meta["fps"], c.meta["start"]
     s = args.start if args.start is not None else start
     e = args.end if args.end is not None else c.t.max()
@@ -63,22 +58,20 @@ def main():
         for i in rows:
             if tid[i] < 0:
                 continue
-            hist.setdefault(int(tid[i]), []).append((k, c.box[i]))
+            hist.setdefault(int(tid[i]), []).append((k, c.box[i], c.cls[i]))
         for t_id, pts in hist.items():
             pts[:] = [p for p in pts if p[0] > k - tail]
             if len(pts) > 1:
-                p = np.array([[(b[0] + b[2]) / 4, b[3] / 2] for _, b in pts], np.int32)
-                cv2.polylines(img, [p], False, COL[team.get(t_id, "other")], 1)
+                p = np.array([[(b[0] + b[2]) / 4, b[3] / 2] for _, b, _ in pts], np.int32)
+                cv2.polylines(img, [p], False, COL[pts[-1][2]], 1)
         for i in rows:
             if tid[i] < 0:
                 continue
             k_id = int(tid[i])
             b = (c.box[i] / 2).astype(int)
-            col = COL[team.get(k_id, "other")]
+            col = COL[c.cls[i]]
             cv2.rectangle(img, (b[0], b[1]), (b[2], b[3]), col, 1)
-            lab = f"{k_id}" + (f" {name[k_id]}" if k_id in name else "")
-            if ident[i]:
-                lab += "*"
+            lab = f"{k_id}" + (f" {ident[i]}" if ident[i] else "")
             cv2.putText(img, lab, (b[0], b[1] - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1, cv2.LINE_AA)
         cv2.putText(img, f"{args.tracker}  t={start + k / fps:.1f}s", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     (255, 255, 255), 2, cv2.LINE_AA)

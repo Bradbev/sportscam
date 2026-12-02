@@ -104,3 +104,69 @@ a player hidden behind the net or a referee).
 - **Speed**: detection at 25 fps is 41 min per 5 min of play (8 h per game). Threaded decode is
   already in; the rest is TensorRT, and detecting the far half at a lower rate than the near
   half.
+
+## Round 2: cutting tracks where the jersey colour changes
+
+Brad saw Sharks #40's track swap teams in the debug video (eiou +60%, around 1018 s). The data:
+track 12 held Sharks #33, then #8, then #40 on the bench side; at 1018.8 s it jumped to a Wookie
+crossing past, and from about 1031 s to 1149 s it followed a referee around the whole ice.
+That video was forward tracking only. What made the swap hard to see was the overlay: each
+box's number was the track's most common carried-over identity, and its colour the track's
+median jersey colour, both taken over the whole track. Both are now per box (below).
+
+**`python -m pt.split CACHE TRACKER`** cuts a track where its jersey colour changes for good.
+Each box gets its own class from its torso colour: Sharks (light blue), Wookies (black),
+referee (warm, low-saturation mid grey), or unknown (no vote). The classes are smoothed along
+the track (majority over ~0.5 s, then runs shorter than 1 s, or 3 s for referee, merged
+away) and the track is cut where the remaining runs meet. Writes `tid_<TRACKER>_split.npy`.
+
+**The first rule cut far too much.** With the bench spike's team rule (Sharks / Wookies /
+other), ByteTrack got 198 cuts, and every cut that had carried-over numbers on both sides was
+the same player (20 of 20). Players at the boards and in the bench shadow lose saturation and
+drop to "other" for a few seconds. Colour stats of labelled boxes showed a Shark keeps its hue
+(~105) even then, and referees sit apart (H ≈ 12, S ≈ 45, V ≈ 125). With those classes:
+
+| Tracker | cuts | Sharks↔Wookies | ↔referee | checkable cuts that were the same player |
+|---|---|---|---|---|
+| ByteTrack | 56 (was 198) | 34 | 22 | 1 |
+| eiou +60%, 3 s | 100 (was 260) | 63 | 37 | 3 |
+
+16 random ByteTrack cuts checked by eye (crops 0.5 s either side): **11 real swaps between
+players**, mostly in contact, including a referee to a Wookie; 3 spectators behind the glass
+(harmless); 1 false (the Wookies goalie: white pads read as referee); 1 unclear (a referee
+beside the Sharks bench).
+
+Scores after cutting (*team swaps*: on-ice tracks whose jersey colour changes for good, a
+cross-team swap measure over the whole ice, not just near the camera):
+
+| Tracker | team swaps | swaps (carried-over numbers) | breaks/min Sharks | breaks/min Wookies | median on-ice track |
+|---|---|---|---|---|---|
+| ByteTrack | 37 | 3 | 13.8 | 17.6 | 8.1 s |
+| ByteTrack, cut | 0 | 3 | 16.8 | 20.8 | 7.2 s |
+| BoT-SORT | 25 | 6 | 13.4 | 17.8 | 8.5 s |
+| BoT-SORT, cut | 0 | 6 | 15.4 | 19.8 | 7.9 s |
+| eiou +60%, 3 s | 56 | 14 | 7.7 | 10.7 | 13.7 s |
+| eiou +60%, 3 s, cut | 0 | 12 | 12.6 | 16.6 | 10.0 s |
+
+What this says:
+
+- **Cross-team swaps are common and cheap to remove.** In 5 minutes ByteTrack's on-ice tracks
+  swapped team 37 times and eiou +60%'s 56 times. A cut costs about 3 more breaks per team per
+  minute, and a break is the right outcome: it leaves the decision to the joining step.
+- **Same-team swaps are untouched.** The swaps the carried-over numbers can see barely move
+  (14 → 12 for eiou; 3 → 3 for ByteTrack): almost all of them are teammates (B#14/B#24,
+  B#4/B#63, A#55/A#9), many in the crowded benches. Colour can't separate teammates;
+  appearance features or the joining step must.
+- **The joining tracker's gain mostly disappears once cut.** eiou +60% looked best on breaks,
+  but much of that was joining across teams. Cut, it still breaks least (12.6 / 16.6 per
+  minute against 16.8 / 20.8) but carries 4× ByteTrack's same-team swaps near the camera. For
+  joining offline, **cut BoT-SORT or ByteTrack tracks remain the cleaner start.**
+- One remaining "cross-team" labelled swap (A#17 + B#24 at 1194 s) is light blue for its whole
+  4.6 s: a wrong carried-over label, not a swap.
+- Known false cut: goalies (pads read as referee). Goalies need their own handling anyway
+  (crease position, pads), and aren't part of shifts.
+
+The debug video now draws everything per box: box colour is that frame's class (white =
+referee, grey = unknown), and a number appears only on boxes carrying a carried-over read.
+Videos for 1010–1070 s: `debug_eiou_x6_b75_1010_1070.mp4` (uncut, shows the #40 swap) and
+`debug_bytetrack_split_1010_1070.mp4`.

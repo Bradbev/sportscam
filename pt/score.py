@@ -13,6 +13,8 @@ Measures, per tracker:
   breaks/min    per team: an on-ice track starting or ending away from the bench and the region
                 edges, per minute; each break of a player's track makes one of each
   swaps         tracks that carry two identities (>= 3 labelled boxes each): an ID switch
+  team swaps    tracks whose smoothed jersey colour changes class (Shark, Wookie, referee) for
+                good (pt.split's rule), over the whole ice: swaps across teams, seen anywhere
   frags/player  distinct tracks per labelled identity per minute
   shift hold    for each shift in truth.json: the track carrying the player when they step on
                 (labelled within 3 s of the "on" time), and how long it lasts into the shift.
@@ -30,6 +32,8 @@ import numpy as np
 from st.regions import rail_y
 from st.teams import classify
 
+from .split import box_class, team_runs
+
 ICE_MARGIN, BENCH_MARGIN = 25, 150
 
 
@@ -43,6 +47,7 @@ class Cache:
         self.fx = 0.5 * (self.box[:, 0] + self.box[:, 2]) + x0  # feet, base-rotation frame
         self.fy = self.box[:, 3] + y0
         self.zone = self._zones()
+        self.cls = box_class(self.hsv)
 
     def _zones(self):
         game = os.path.dirname(os.path.dirname(self.dir))
@@ -131,6 +136,11 @@ def score(c, tid, ident, truth, edge_px=150, verbose=False):
         if sum(1 for v in cnt.values() if v >= 3) >= 2:
             swaps += 1
     out["swaps"] = swaps
+    tswaps = 0
+    for k, r in tracks.items():
+        if len(r) >= 25 and (c.zone[r] == "ice").any():
+            tswaps += len(team_runs(c.t[r], c.cls[r])) > 1
+    out["team_swaps"] = tswaps
     per_id = defaultdict(set)
     for i in np.nonzero(lab & (tid >= 0))[0]:
         per_id[ident[i]].add(int(tid[i]))
