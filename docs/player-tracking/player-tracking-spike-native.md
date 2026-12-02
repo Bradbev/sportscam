@@ -1,0 +1,106 @@
+# Spike: whole-ice tracking at the native frame rate (2026-11-08, Sharks v Wookies)
+
+Branch `player-tracking` (off `shift-tracking`). Code in `pt/`. Cache in
+`D:\RawVideo\2026-11-08\track_cache\dets_930_1230\`. Same window as the bench spike: 930–1230 s,
+the first 5 minutes of play.
+
+**Question:** how long can an off-the-shelf tracker hold one player on the ice, at the camera's
+native 25 fps? This decides whether continuous player tracking (with identity carried between
+number reads, and backfilled after a loss) is a realistic base for shift tracking and the
+later metrics.
+
+## Setup
+
+- **Detection once, trackers offline** (`python -m pt.extract GAME START END`): every frame at
+  25 fps, the base-rotation frame from the far boards to below both benches (x 0–4800,
+  y 1550–3250), YOLO11x at full resolution (imgsz 4800, FP16). 7,500 frames, 324k boxes, 41 min
+  on the RTX 4080 (3.1 fps). Plus a half-res video of the region.
+- **Trackers** (`python -m pt.track CACHE --trackers ...`): all ship with ultralytics 8.4 and
+  run on the cached boxes in under 75 s each for the 5 minutes: ByteTrack, BoT-SORT, OC-SORT,
+  Deep OC-SORT, FastTrack, TrackTrack, plus `eiou`: ByteTrack matched on enlarged boxes (the core
+  of Deep-EIoU, built for fast sports motion). No appearance model (ReID) yet, no camera-motion
+  compensation (fixed camera).
+- **Scoring** (`python -m pt.score CACHE`), with no new ground truth:
+  - The bench spike's by-eye number labels (its 10 fps tracks) are carried over to our boxes
+    where the two frame grids coincide (every 0.2 s, IoU ≥ 0.5). 11k boxes, all 17 skaters.
+    **These identities exist only near the camera** (benches, boards, near ice).
+  - *breaks/min*: on-ice tracks of a team starting or ending away from the bench and the frame
+    edges, per minute. A break of one player's track makes one start and one end.
+  - *swaps*: tracks that carry two carried-over identities (≥ 3 boxes each).
+  - *shift hold*: for each of the 19 shifts in `truth.json` that start inside the window, the
+    track holding the player when they step on (labelled within 3 s of "on"), and how long it
+    keeps them before ending or turning into someone else. *Fully held* = it lasts to "off".
+- **Debug video** (`python -m pt.debugvid CACHE TRACKER OUT.mp4 --start --end`): boxes by team,
+  track id, carried-over identity, 2 s motion trails.
+
+## Results
+
+5 skaters per team are on the ice, so 10 breaks/min for a team is about **2 breaks per player per
+minute**.
+
+| Tracker | lost-track buffer | on-ice tracks ≥ 1 s | median on-ice track | breaks/min Sharks | breaks/min Wookies | swaps | median shift hold | shifts fully held |
+|---|---|---|---|---|---|---|---|---|
+| ByteTrack | 1.2 s | 288 | 8.1 s | 13.8 | 17.6 | 3 | 7.8 s | 0 / 19 |
+| BoT-SORT | 1.2 s | 269 | 8.5 s | 13.4 | 17.8 | 6 | 14.4 s | 0 / 19 |
+| OC-SORT | 1.2 s | 240 | 9.3 s | 12.1 | 14.2 | 12 | 15.8 s | 0 / 19 |
+| Deep OC-SORT (no ReID) | 1.2 s | 232 | 10.2 s | 11.9 | 13.4 | 12 | 12.8 s | 0 / 19 |
+| FastTrack | 1.2 s | 317 | 7.3 s | 17.6 | 19.5 | 8 | 7.7 s | 0 / 19 |
+| TrackTrack | 1.2 s | 347 | 6.6 s | 20.5 | 24.3 | 7 | 14.4 s | 0 / 19 |
+| eiou, +30% boxes | 1.2 s | 222 | 10.5 s | 9.9 | 13.6 | 9 | 16.3 s | 0 / 19 |
+| eiou, +30% | 3 s | 218 | 10.6 s | 9.5 | 13.2 | 12 | 12.7 s | 0 / 19 |
+| **eiou, +60%** | **3 s** | **192** | **13.7 s** | **7.7** | **10.7** | 14 | 17.1 s | 0 / 19 |
+| eiou, +60% | 6 s | 190 | 13.7 s | 7.6 | 9.8 | 15 | 16.3 s | 0 / 19 |
+
+(For comparison, the bench spike at 10 fps over the near strip only: 722 tracks, median 4 s.)
+
+### Where and why tracks break
+
+For ByteTrack and for eiou +60%, each on-ice break was classed by where it happened and whether
+another person was within one body height:
+
+| | breaks | at the ends (x < 1300 or > 3500) | in the middle | near another person | alone |
+|---|---|---|---|---|---|
+| ByteTrack | 314 | 52% | 48% | **86%** | 14% |
+| eiou +60%, 3 s | 184 | 54% | 46% | **84%** | 16% |
+
+48% of on-ice boxes are at the ends, so **the ends break no more often than the middle.**
+Resolution and lens distortion are not what breaks tracks. **Contact and occlusion are:**
+faceoffs, board battles, crossing paths. The 15% "alone" breaks are detector dropouts (blur, or
+a player hidden behind the net or a referee).
+
+## What this says
+
+1. **25 fps helps a lot, but no tracker holds a whole shift.** The median on-ice track goes from
+   ~4 s (bench spike, 10 fps) to 8–14 s. Not one of 19 shifts was held from "on" to "off" by
+   any tracker. A player steps on and is held for a median ~15 s of a ~45–90 s shift.
+2. **Breaks and swaps trade off.** Settings that join more (larger boxes, longer buffer) break
+   less but swap more (3 swaps for ByteTrack, 14–15 for eiou +60%), and those are only the swaps
+   near the camera, where labels exist. A swap is worse than a break: a break leaves a gap to
+   join later, a swap silently gives a player someone else's ice time. **For stitching, prefer
+   the cleaner, more broken tracks** (ByteTrack / BoT-SORT), and join them in a second stage
+   that can use the whole game.
+3. **The problem is occlusion, not distance.** That is good news for the far end of the ice:
+   tracks are as stable there as in the middle. It also says where the work is: the joins are
+   needed at contact, where two or three players' tracks end and start together. Those are
+   small assignment problems (2–3 in, 2–3 out) that motion, team colour and appearance can decide
+   much better than a frame-to-frame tracker.
+4. **The join workload is moderate.** About 2 breaks per player per minute, so about 10 joins
+   per team per minute of play, mostly at contacts between 2–3 players. Each join is a choice
+   among few candidates, inside a closed set of the ~5 players the ledger says are on the ice.
+
+## Next
+
+- **Offline stitching**, scored the same way (shift hold, swaps): join track ends to starts
+  within a few seconds, same team, plausible motion (feet speed, in pixels for now, rink metres
+  once calibrated), then appearance. Start from ByteTrack's cleaner tracks.
+- **Appearance features** (ReID) per track: start with a generic person ReID model's embedding
+  per box, then one fine-tuned on this game's own tracks (positives along a track, negatives
+  from boxes seen together in a frame).
+- **A small far-ice identity truth**: carried-over labels only cover the near side, so swaps on
+  the far side aren't measured. About 60 s of per-player labels for one team, from the debug
+  video.
+- **Rink calibration** (lens + pose) for speeds in m/s, which both stitching and the
+  distance/speed metric need.
+- **Speed**: detection at 25 fps is 41 min per 5 min of play (8 h per game). Threaded decode is
+  already in; the rest is TensorRT, and detecting the far half at a lower rate than the near
+  half.
