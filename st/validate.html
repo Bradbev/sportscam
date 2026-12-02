@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shift Validation</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1d2026; --line: #2c3038; --fg: #e4e6ea; --mut: #8b929c;
+  --A: rgb(60,190,235); --B: rgb(200,60,200); --ok: #6fd46f; --todo: #f2c43d; --bad: #e5534b;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, "Segoe UI", sans-serif;
+       display: grid; grid-template-columns: 1fr 300px; grid-template-rows: auto 1fr; overflow: hidden; }
+header { grid-column: 1 / 3; display: flex; gap: 16px; align-items: center; padding: 6px 12px;
+         background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+header .grow { flex: 1; }
+#status { color: var(--mut); }
+#status.err { color: var(--bad); }
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+video { width: 100%; max-height: 52vh; background: #000; display: block; object-fit: contain; }
+#vwrap { position: relative; }
+#ov { position: absolute; left: 0; top: 0; pointer-events: none; }
+#ctl { display: flex; gap: 14px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+#clock { font: 600 15px ui-monospace, Consolas, monospace; min-width: 150px; }
+#msg { color: var(--todo); }
+button { background: #2a2f37; color: var(--fg); border: 1px solid #3a404a; border-radius: 4px;
+         padding: 3px 9px; font: inherit; cursor: pointer; }
+button:hover { background: #343a44; }
+button.on { border-color: var(--fg); }
+#tl { width: 100%; display: block; cursor: crosshair; }
+aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column;
+        min-height: 0; }
+aside section { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mut); margin: 0 0 6px; }
+#sel .k { font-size: 16px; font-weight: 600; }
+#sel table { border-collapse: collapse; width: 100%; margin-top: 4px; font-family: ui-monospace, Consolas, monospace; }
+#sel td { padding: 1px 4px; }
+#sel tr.cur { background: #2f3540; }
+#edges { flex: 1; overflow: auto; padding: 0; }
+#edges div { padding: 2px 10px; font-family: ui-monospace, Consolas, monospace; cursor: pointer; white-space: nowrap; }
+#edges div:hover { background: #262b33; }
+#edges div.cur { background: #34404f; }
+.ok { color: var(--ok); } .todo { color: var(--todo); } .mut { color: var(--mut); }
+#help { font-size: 12px; color: var(--mut); }
+#help kbd { font: 11px ui-monospace, Consolas, monospace; background: #2a2f37; border: 1px solid #3a404a;
+            border-radius: 3px; padding: 0 4px; color: var(--fg); }
+#help td { padding: 1px 6px 1px 0; vertical-align: top; }
+#help.hide table { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shift validation</h1>
+  <span id="progress" class="mut"></span>
+  <span class="grow"></span>
+  <button id="addPlayer" title="Add a player the ledger missed">+ player</button>
+  <span id="status">loading…</span>
+</header>
+<main>
+  <div id="vwrap"><video id="vid" src="/video" preload="auto" muted></video><canvas id="ov"></canvas></div>
+  <div id="ctl">
+    <span id="clock">—</span>
+    <span>speed
+      <button data-rate="0.25">¼</button><button data-rate="0.5">½</button><button data-rate="1">1×</button><button data-rate="2">2×</button>
+    </span>
+    <span id="msg"></span>
+  </div>
+  <canvas id="tl"></canvas>
+</main>
+<aside>
+  <section id="sel"><h2>Selected</h2><div class="mut">Click a player row or press N.</div></section>
+  <section id="help"><h2 style="cursor:pointer" id="helpToggle">Keys ▾</h2>
+    <table>
+      <tr><td><kbd>N</kbd> / <kbd>P</kbd></td><td>next / previous unchecked edge (jumps 4 s before it and plays)</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>edge is right: confirm, go to next unchecked</td></tr>
+      <tr><td><kbd>M</kbd></td><td>move edge to the playhead (confirms it)</td></tr>
+      <tr><td>drag</td><td>on an edge: move it (video follows); anywhere else on the timeline: scrub the playhead</td></tr>
+      <tr><td>wheel</td><td>zoom the timeline; <kbd>Shift</kbd>+wheel pans; drag the thin top strip to move the view</td></tr>
+      <tr><td><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></td><td>zoom in / out around the playhead / whole range</td></tr>
+      <tr><td><kbd>U</kbd></td><td>un-confirm edge</td></tr>
+      <tr><td><kbd>X</kbd></td><td>delete the selected shift</td></tr>
+      <tr><td><kbd>A</kbd></td><td>add a shift for the player starting at the playhead</td></tr>
+      <tr><td><kbd>K</kbd></td><td>cut the shift at the playhead (off now, back on 10 s later; then fix the "on")</td></tr>
+      <tr><td><kbd>J</kbd></td><td>join the shift with the next one</td></tr>
+      <tr><td><kbd>D</kbd></td><td>player done (whole row checked)</td></tr>
+      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next edge of this player</td></tr>
+      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>previous / next player</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>play / pause</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>step 1 frame (0.1 s); <kbd>Shift</kbd> 1 s; <kbd>Ctrl</kbd> 5 s</td></tr>
+      <tr><td><kbd>R</kbd></td><td>replay around the selected edge</td></tr>
+      <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>speed ¼ ½ 1 2</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>undo</td></tr>
+    </table>
+    <div style="margin-top:6px">Timeline: bright bar = truth, thin grey bar under it = seed ledger, dots = raw sightings
+      crossing the boards (white to ice, orange to bench). Bottom rows per team: "on" = skaters on the ice
+      in the truth (orange 4/6, red otherwise), with ticks for crossings by any player of the team, numbered or not
+      (white on top = onto the ice, orange below = off); "seen" = that team's players detected on the ice, a rough hint
+      only (includes the goalie; light jerseys at the far end are often missed).</div>
+  </section>
+  <section style="padding-bottom:4px"><h2>Edges</h2></section>
+  <div id="edges"></div>
+</aside>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const v = $("vid"), cv = $("tl"), ctx = cv.getContext("2d");
+const COL = { A: "rgb(60,190,235)", B: "rgb(200,60,200)" };
+const LABEL = 92, OVH = 12, HEAD = 34, RH = 22, CROWS = 4, PAD = 10;
+let T, meta, pred, cross, events, seen, t0, t1, keys = [];
+let sel = null;          // {key, i, e: "on"|"off"} selected edge
+let selKey = null;       // selected player
+let boxKey = null, boxes = {};  // per-frame boxes of the selected player
+let stopAt = null, drag = null, scrub = false, ovDrag = false, undo = [], saveTimer = null;
+let vs = 0, ve = 0;      // visible timeline window (s)
+let counts = {};         // team -> on-ice count per second (truth), recomputed on change
+
+const teamName = t => (meta.teams && meta.teams[t]) || t;
+const now = () => t0 + v.currentTime;
+const r1 = t => Math.round(t * 10) / 10;
+const fmt = t => t.toFixed(1);
+const isBound = (s, e) => e === "on" ? s.on <= t0 + 0.05 : s.off >= t1 - 0.05;
+function seek(t) { v.currentTime = Math.max(0, Math.min(t1 - t0 - 0.05, t - t0)); follow(t); }
+function setView(a, span) {
+  span = Math.max(20, Math.min(t1 - t0, span));
+  vs = Math.max(t0, Math.min(t1 - span, a)); ve = vs + span;
+}
+function follow(t) {  // keep t in view (page so it sits 15% from the left)
+  if (t < vs || t > ve) setView(t - 0.15 * (ve - vs), ve - vs);
+}
+function msg(s) { $("msg").textContent = s || ""; }
+
+function sortKeys() {
+  keys = Object.keys(T.players).sort((a, b) => {
+    const pa = T.players[a], pb = T.players[b];
+    return pa.team.localeCompare(pb.team) || (parseInt(pa.number) || 999) - (parseInt(pb.number) || 999);
+  });
+}
+
+async function load() {
+  const d = await (await fetch("/data")).json();
+  T = d.truth; meta = d.meta; pred = d.pred; cross = d.crossings; events = d.events || {}; seen = d.seen || {}; t0 = T.t0; t1 = T.t1;
+  sortKeys();
+  setView(t0, Math.min(t1 - t0, 300));
+  $("status").textContent = `truth seeded from ${T.seed}`;
+  resize(); refresh();
+  requestAnimationFrame(frame);
+}
+
+// ---------- saving / undo ----------
+function snapshot() { undo.push(JSON.stringify(T.players)); if (undo.length > 200) undo.shift(); }
+function changed() {
+  refresh();
+  $("status").textContent = "saving…"; $("status").className = "";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      const r = await fetch("/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(T) });
+      if (!r.ok) throw new Error(r.status);
+      $("status").textContent = "saved " + new Date().toLocaleTimeString();
+    } catch (e) { $("status").textContent = "SAVE FAILED: " + e.message; $("status").className = "err"; }
+  }, 300);
+}
+
+// ---------- edges ----------
+function allEdges() {
+  const out = [];
+  for (const k of keys) T.players[k].shifts.forEach((s, i) => {
+    for (const e of ["on", "off"]) if (!isBound(s, e)) out.push({ key: k, i, e, t: s[e], ok: s[e + "_ok"] });
+  });
+  return out.sort((a, b) => a.t - b.t || a.key.localeCompare(b.key));
+}
+const edgeOf = x => x && T.players[x.key].shifts[x.i];
+const selT = () => sel ? edgeOf(sel)[sel.e] : now();
+function select(x, jump) {
+  sel = x ? { key: x.key, i: x.i, e: x.e } : null;
+  if (x) selKey = x.key;
+  if (x && jump) { const t = edgeOf(x)[x.e]; seek(t - 4); stopAt = t + 3; v.play(); }
+  refresh();
+}
+function nextUnchecked(dir) {
+  const es = allEdges().filter(x => !x.ok), t = selT();
+  const cur = x => sel && x.key === sel.key && x.i === sel.i && x.e === sel.e;
+  const c = dir > 0 ? es.find(x => (x.t > t || (x.t === t && !cur(x))) && !cur(x))
+                    : [...es].reverse().find(x => x.t < t && !cur(x));
+  if (c) select(c, true); else msg(dir > 0 ? "no unchecked edges after this one" : "no unchecked edges before this one");
+}
+function clampEdge(key, i, e, t) {
+  const sh = T.players[key].shifts, s = sh[i];
+  if (e === "on") return Math.max(i > 0 ? sh[i - 1].off + 0.1 : t0, Math.min(s.off - 0.1, t));
+  return Math.min(i < sh.length - 1 ? sh[i + 1].on - 0.1 : t1, Math.max(s.on + 0.1, t));
+}
+function setEdge(x, t, ok) {
+  const s = edgeOf(x);
+  s[x.e] = r1(clampEdge(x.key, x.i, x.e, t));
+  if (ok !== undefined) s[x.e + "_ok"] = ok;
+}
+
+// ---------- editing ----------
+function needSel() { if (!sel) msg("select an edge first (click it, or N)"); return !!sel; }
+function playerAt(t) { const sh = T.players[selKey].shifts; return sh.findIndex(s => s.on <= t && t < s.off); }
+const actions = {
+  confirm() { if (!needSel()) return; snapshot(); edgeOf(sel)[sel.e + "_ok"] = true; changed(); nextUnchecked(1); },
+  move() { if (!needSel()) return; snapshot(); setEdge(sel, now(), true); changed(); msg(`moved to ${fmt(edgeOf(sel)[sel.e])}`); },
+  unconfirm() { if (!needSel()) return; snapshot(); edgeOf(sel)[sel.e + "_ok"] = false; changed(); },
+  del() {
+    if (!needSel()) return; snapshot();
+    const s = T.players[sel.key].shifts.splice(sel.i, 1)[0];
+    msg(`deleted ${sel.key} shift ${fmt(s.on)}–${fmt(s.off)}`); sel = null; changed();
+  },
+  add() {
+    if (!selKey) return msg("select a player row first");
+    const t = r1(now()), sh = T.players[selKey].shifts;
+    if (playerAt(t) >= 0) return msg(`${selKey} is already on the ice at ${fmt(t)} (K cuts a shift)`);
+    const nxt = sh.find(s => s.on > t);
+    snapshot();
+    const s = { on: t, off: r1(Math.min(nxt ? nxt.on - 0.1 : t1, t + 40)), on_ok: true, off_ok: false };
+    sh.push(s); sh.sort((a, b) => a.on - b.on);
+    sel = { key: selKey, i: sh.indexOf(s), e: "off" };
+    msg(`added ${selKey} shift from ${fmt(t)}; now find where it ends (end edge selected)`); changed();
+  },
+  cut() {
+    if (!selKey) return msg("select a player row first");
+    const t = r1(now()), sh = T.players[selKey].shifts, i = playerAt(t);
+    if (i < 0) return msg(`${selKey} is not on the ice at ${fmt(t)} (A adds a shift)`);
+    const s = sh[i];
+    if (s.off - t < 0.3) return msg("too close to the end of the shift");
+    snapshot();
+    const back = r1(Math.min(t + 10, s.off - 0.1));
+    sh.splice(i + 1, 0, { on: back, off: s.off, on_ok: false, off_ok: s.off_ok });
+    s.off = t; s.off_ok = true;
+    sel = { key: selKey, i: i + 1, e: "on" };
+    msg(`cut at ${fmt(t)}; the "back on" edge is selected — move it to where they return`); changed();
+  },
+  join() {
+    if (!needSel()) return;
+    const sh = T.players[sel.key].shifts;
+    if (sel.i >= sh.length - 1) return msg("no next shift to join");
+    snapshot();
+    const s = sh[sel.i], n = sh.splice(sel.i + 1, 1)[0];
+    s.off = n.off; s.off_ok = n.off_ok; sel = { key: sel.key, i: sel.i, e: "off" }; changed();
+  },
+  done() {
+    if (!selKey) return msg("select a player row first");
+    snapshot(); const p = T.players[selKey]; p.done = !p.done; changed();
+  },
+  undo() {
+    if (!undo.length) return msg("nothing to undo");
+    T.players = JSON.parse(undo.pop()); sortKeys();
+    if (sel && !(T.players[sel.key] && edgeOf(sel))) sel = null;
+    changed(); msg("undone");
+  },
+  playerEdge(dir) {
+    if (!selKey) return;
+    const es = allEdges().filter(x => x.key === selKey);
+    const ci = sel && sel.key === selKey ? es.findIndex(x => x.i === sel.i && x.e === sel.e) : -1;
+    const c = ci >= 0 ? es[ci + dir]
+                      : dir > 0 ? es.find(x => x.t > now()) : [...es].reverse().find(x => x.t < now());
+    if (c) select(c, true);
+  },
+  player(dir) {
+    const i = Math.max(0, Math.min(keys.length - 1, keys.indexOf(selKey) + dir));
+    selKey = keys[i]; if (sel && sel.key !== selKey) sel = null; refresh();
+  },
+};
+
+$("addPlayer").onclick = () => {
+  const s = prompt(`Player to add, as team#number (A = ${teamName("A")}, B = ${teamName("B")}), e.g. A#12`);
+  if (!s) return;
+  const m = s.trim().toUpperCase().match(/^([AB])\s*#?\s*(\d{1,2})$/);
+  if (!m) return alert("Use A#12 or B#7");
+  const k = `${m[1]}#${m[2]}`;
+  if (T.players[k]) { selKey = k; return refresh(); }
+  snapshot(); T.players[k] = { team: m[1], number: m[2], done: false, added: true, shifts: [] };
+  sortKeys(); selKey = k; sel = null; changed(); msg(`added ${k}; put the playhead where they come on and press A`);
+};
+
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT") return;
+  const k = ev.key, step = ev.ctrlKey ? 5 : ev.shiftKey ? 1 : 0.1;
+  const map = {
+    " ": () => { stopAt = null; v.paused ? v.play() : v.pause(); },
+    ArrowLeft: () => { v.pause(); stopAt = null; seek(now() - step); },
+    ArrowRight: () => { v.pause(); stopAt = null; seek(now() + step); },
+    ArrowUp: () => actions.player(-1), ArrowDown: () => actions.player(1),
+    Enter: actions.confirm, n: () => nextUnchecked(1), p: () => nextUnchecked(-1),
+    m: actions.move, u: actions.unconfirm, x: actions.del, Delete: actions.del, a: actions.add, k: actions.cut,
+    j: actions.join, d: actions.done, "[": () => actions.playerEdge(-1), "]": () => actions.playerEdge(1),
+    r: () => sel && select(sel, true),
+    1: () => rate(0.25), 2: () => rate(0.5), 3: () => rate(1), 4: () => rate(2),
+    "=": () => zoomKey(1 / 1.5), "+": () => zoomKey(1 / 1.5), "-": () => zoomKey(1.5), 0: () => setView(t0, t1 - t0),
+  };
+  if (ev.ctrlKey && k.toLowerCase() === "z") { ev.preventDefault(); return actions.undo(); }
+  const f = map[k.length === 1 ? k.toLowerCase() : k];
+  if (f && !(ev.ctrlKey && k.length === 1)) { ev.preventDefault(); msg(""); f(); }
+});
+function zoomKey(f) { const t = now(), span = ve - vs, ns = Math.max(20, Math.min(t1 - t0, span * f)); setView(t - (t - vs) * ns / span, ns); }
+function rate(r) {
+  v.playbackRate = r;
+  document.querySelectorAll("[data-rate]").forEach(b => b.classList.toggle("on", +b.dataset.rate === r));
+}
+document.querySelectorAll("[data-rate]").forEach(b => b.onclick = () => rate(+b.dataset.rate));
+$("helpToggle").onclick = () => $("help").classList.toggle("hide");
+
+// ---------- timeline ----------
+const W = () => cv.clientWidth;
+const xOf = t => LABEL + (t - vs) / (ve - vs) * (W() - LABEL - PAD);
+const tOf = x => vs + (x - LABEL) / (W() - LABEL - PAD) * (ve - vs);
+const oxOf = t => LABEL + (t - t0) / (t1 - t0) * (W() - LABEL - PAD);   // overview strip
+const otOf = x => t0 + (x - LABEL) / (W() - LABEL - PAD) * (t1 - t0);
+const rowsY = () => HEAD;
+const countY = () => HEAD + keys.length * RH + 6;
+function resize() {
+  const dpr = window.devicePixelRatio || 1, h = HEAD + (keys.length + CROWS) * RH + 14;
+  cv.style.height = h + "px";
+  cv.width = cv.clientWidth * dpr; cv.height = h * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function computeCounts() {
+  const n = Math.round(t1 - t0);
+  counts = { A: new Int16Array(n), B: new Int16Array(n) };
+  for (const k of keys) {
+    const p = T.players[k], c = counts[p.team];
+    if (!c) continue;
+    for (const s of p.shifts) {
+      const a = Math.max(0, Math.ceil(s.on - t0 - 0.5)), b = Math.min(n, Math.ceil(s.off - t0 - 0.5));
+      for (let i = a; i < b; i++) c[i]++;
+    }
+  }
+}
+const onIce = (team, t) => counts[team] ? counts[team][Math.floor(t - t0)] : 0;
+
+function draw() {
+  const w = W(), h = cv.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "11px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  // overview strip: whole range, the visible window, the playhead
+  ctx.fillStyle = "#23272e"; ctx.fillRect(LABEL, 1, w - LABEL - PAD, OVH - 2);
+  ctx.fillStyle = "#4a5260"; ctx.fillRect(oxOf(vs), 1, Math.max(3, oxOf(ve) - oxOf(vs)), OVH - 2);
+  ctx.fillStyle = "#e5534b"; ctx.fillRect(oxOf(now()) - 1, 0, 2, OVH);
+  ctx.fillStyle = "#8b929c"; ctx.textAlign = "left"; ctx.fillText(`view ${Math.round(ve - vs)} s`, 6, OVH / 2 + 1);
+  ctx.save(); ctx.beginPath(); ctx.rect(LABEL, OVH, w - LABEL - PAD + 4, h); ctx.clip();
+  // time ticks: label step so labels are >= 60 px apart
+  const pps = (w - LABEL - PAD) / (ve - vs);
+  const lstep = [10, 30, 60, 120, 300, 600].find(st => st * pps >= 60) || 600, tstep = lstep / (lstep === 30 ? 3 : 2);
+  ctx.fillStyle = "#8b929c"; ctx.strokeStyle = "#2c3038";
+  for (let t = Math.ceil(vs / tstep) * tstep; t <= ve; t += tstep) {
+    const x = xOf(t);
+    ctx.beginPath(); ctx.moveTo(x, HEAD - 4); ctx.lineTo(x, h); ctx.stroke();
+    if (Math.round(t) % lstep === 0) { ctx.textAlign = "center"; ctx.fillText(t + "s", x, OVH + 10); }
+  }
+  keys.forEach((k, r) => {
+    const p = T.players[k], y = HEAD + r * RH;
+    if (k === selKey) { ctx.fillStyle = "#262c35"; ctx.fillRect(LABEL, y, w, RH); }
+    // seed ledger
+    ctx.fillStyle = "#6b717b";
+    for (const [a, b] of pred[k] || []) ctx.fillRect(xOf(a), y + RH - 5, xOf(b) - xOf(a), 2);
+    // truth
+    ctx.globalAlpha = 0.55; ctx.fillStyle = COL[p.team];
+    for (const s of p.shifts) ctx.fillRect(xOf(s.on), y + 5, xOf(s.off) - xOf(s.on), RH - 12);
+    ctx.globalAlpha = 1;
+    // raw crossings
+    for (const [t, z] of cross[k] || []) {
+      if (z !== "ice" && z !== "bench") continue;
+      ctx.fillStyle = z === "ice" ? "#ffffff" : "#ff9a3c";
+      ctx.fillRect(xOf(t) - 1, y + 1, 2, 3);
+    }
+    // edges
+    p.shifts.forEach((s, i) => {
+      for (const e of ["on", "off"]) {
+        if (isBound(s, e)) continue;
+        const x = xOf(s[e]), cur = sel && sel.key === k && sel.i === i && sel.e === e;
+        ctx.fillStyle = cur ? "#ffffff" : s[e + "_ok"] ? "#6fd46f" : "#f2c43d";
+        ctx.fillRect(x - (cur ? 2 : 1), y + 2, cur ? 4 : 2, RH - 6);
+        if (cur) { ctx.strokeStyle = "#ffffff"; ctx.strokeRect(x - 5, y + 1, 10, RH - 4); }
+      }
+    });
+  });
+  // on-ice counts (truth), anonymous crossings, and players seen on the ice
+  const cy = countY();
+  ctx.textAlign = "left";
+  ["A", "B"].forEach((team, r) => {
+    const y = cy + r * 2 * RH, ys = y + RH;
+    let prev = null;
+    const ta = Math.max(t0, Math.floor(vs)), tb = Math.min(t1, Math.ceil(ve));
+    for (let t = ta; t < tb; t++) {
+      const n = onIce(team, t + 0.5), x0 = xOf(t), w1 = xOf(t + 1) - x0 + 0.5;
+      ctx.fillStyle = n === 5 ? "#25332a" : n === 4 || n === 6 ? "#e8901c" : "#e5534b";
+      ctx.fillRect(x0, y + 3, w1, RH - 6);
+      if (n !== 5 && n !== prev) { ctx.fillStyle = "#000"; ctx.font = "600 11px system-ui"; ctx.fillText(n, x0 + 2, y + RH / 2); ctx.font = "11px system-ui, sans-serif"; }
+      prev = n;
+      const s = (seen[team] || [])[t - t0];
+      if (s !== undefined && s >= 0) {
+        ctx.fillStyle = `rgba(200,205,215,${0.05 + 0.06 * Math.min(s, 7)})`;
+        ctx.fillRect(x0, ys + 3, w1, RH - 6);
+      }
+    }
+    // seen counts as text where they change (every >= 3 s)
+    ctx.fillStyle = "#fff"; let last = null, lastX = -99;
+    for (let t = ta; t < tb; t++) {
+      const sv = (seen[team] || [])[t - t0], x0 = xOf(t);
+      if (sv !== undefined && sv !== last && x0 - lastX > 14) { ctx.fillText(Math.round(sv), x0 + 1, ys + RH / 2); last = sv; lastX = x0; }
+    }
+    // anonymous crossings of this team: ticks above (on) / below (off) the count bar
+    for (const [dir, colr] of [["on", "#ffffff"], ["off", "#ff9a3c"]]) {
+      ctx.fillStyle = colr;
+      for (const [t] of (events[team] || {})[dir] || []) {
+        const x = xOf(t);
+        if (dir === "on") ctx.fillRect(x - 1, y, 3, 6); else ctx.fillRect(x - 1, y + RH - 6, 3, 6);
+      }
+    }
+  });
+  // playhead
+  const x = xOf(now());
+  ctx.fillStyle = "#e5534b"; ctx.fillRect(x - 1, HEAD - 6, 2, h - HEAD + 6);
+  ctx.restore();
+  // row labels (outside the clipped area)
+  ctx.textAlign = "left";
+  keys.forEach((k, r) => {
+    const p = T.players[k], y = HEAD + r * RH;
+    ctx.fillStyle = k === selKey ? "#262c35" : "#14161a"; ctx.fillRect(0, y, LABEL, RH);
+    ctx.fillStyle = COL[p.team]; ctx.fillText(`${teamName(p.team).slice(0, 7)} ${p.number}`, 6, y + RH / 2);
+    if (p.done) { ctx.fillStyle = "#6fd46f"; ctx.fillText("✓", LABEL - 16, y + RH / 2); }
+  });
+  ["A", "B"].forEach((team, r) => {
+    const y = countY() + r * 2 * RH;
+    ctx.fillStyle = COL[team];
+    ctx.fillText(`${teamName(team).slice(0, 7)} on`, 6, y + RH / 2);
+    ctx.fillText(`${teamName(team).slice(0, 7)} seen`, 6, y + RH + RH / 2);
+  });
+}
+
+function scrubTo(x) { v.pause(); stopAt = null; seek(Math.max(t0, Math.min(t1, tOf(Math.max(LABEL, x))))); }
+function ovTo(x) { setView(otOf(x) - (ve - vs) / 2, ve - vs); }
+cv.addEventListener("mousedown", ev => {
+  if (ev.button !== 0) return;
+  const rc = cv.getBoundingClientRect(), x = ev.clientX - rc.left, y = ev.clientY - rc.top;
+  if (y < OVH && x >= LABEL) { ovDrag = true; ovTo(x); ev.preventDefault(); return; }
+  const r = Math.floor((y - HEAD) / RH);
+  if (r >= 0 && r < keys.length) {
+    const k = keys[r];
+    selKey = k;
+    if (x < LABEL) { sel = null; refresh(); return; }
+    let best = null, bd = 7;
+    T.players[k].shifts.forEach((s, i) => {
+      for (const e of ["on", "off"]) if (!isBound(s, e)) {
+        const d = Math.abs(xOf(s[e]) - x); if (d < bd) { bd = d; best = { key: k, i, e }; }
+      }
+    });
+    if (best) { select(best, false); snapshot(); drag = best; v.pause(); stopAt = null; seek(edgeOf(best)[best.e]); ev.preventDefault(); return; }
+    sel = null;
+  }
+  if (x >= LABEL) { scrub = true; scrubTo(x); ev.preventDefault(); }
+  refresh();
+});
+window.addEventListener("mousemove", ev => {
+  const rc = cv.getBoundingClientRect(), x = ev.clientX - rc.left;
+  if (ovDrag) return ovTo(x);
+  if (scrub) return scrubTo(x);
+  if (!drag) return;
+  setEdge(drag, tOf(x));
+  seek(edgeOf(drag)[drag.e]);
+  refreshSide();
+});
+window.addEventListener("mouseup", () => {
+  ovDrag = false; scrub = false;
+  if (!drag) return;
+  edgeOf(drag)[drag.e + "_ok"] = true; drag = null; changed();
+});
+// wheel: zoom around the mouse; shift+wheel (or a sideways wheel) pans
+cv.addEventListener("wheel", ev => {
+  const rc = cv.getBoundingClientRect(), x = ev.clientX - rc.left;
+  if (x < LABEL) return;
+  ev.preventDefault();
+  const span = ve - vs;
+  if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+    const d = (ev.shiftKey ? ev.deltaY : ev.deltaX) || ev.deltaY;
+    return setView(vs + d / 500 * span, span);
+  }
+  const t = tOf(x), ns = Math.max(20, Math.min(t1 - t0, span * Math.exp(ev.deltaY / 500)));
+  setView(t - (t - vs) * ns / span, ns);
+}, { passive: false });
+
+// ---------- side panel ----------
+function refreshSide() {
+  const es = allEdges(), ok = es.filter(x => x.ok).length, done = keys.filter(k => T.players[k].done).length;
+  $("progress").textContent = `${ok}/${es.length} edges confirmed · ${done}/${keys.length} players done`;
+  const sp = $("sel");
+  if (!selKey) { sp.innerHTML = '<h2>Selected</h2><div class="mut">Click a player row or press N.</div>'; }
+  else {
+    const p = T.players[selKey];
+    const rows = p.shifts.map((s, i) => {
+      const c = e => isBound(s, e) ? "mut" : s[e + "_ok"] ? "ok" : "todo";
+      const cur = sel && sel.key === selKey && sel.i === i;
+      return `<tr class="${cur ? "cur" : ""}"><td class="${c("on")}">${fmt(s.on)}</td><td>→</td>` +
+             `<td class="${c("off")}">${fmt(s.off)}</td><td class="mut">${(s.off - s.on).toFixed(0)} s</td></tr>`;
+    }).join("");
+    sp.innerHTML = `<h2>Selected</h2><div class="k" style="color:${COL[p.team]}">${teamName(p.team)} #${p.number}` +
+      `${p.done ? ' <span class="ok">✓ done</span>' : ""}${p.added ? ' <span class="mut">(added)</span>' : ""}</div>` +
+      (sel && sel.key === selKey ? `<div>edge: <b>${sel.e === "on" ? "comes on" : "goes off"}</b> at ${fmt(edgeOf(sel)[sel.e])}</div>` : "") +
+      `<table>${rows || '<tr><td class="mut">no shifts</td></tr>'}</table>`;
+  }
+  const box = $("edges");
+  box.innerHTML = es.map(x => {
+    const cur = sel && x.key === sel.key && x.i === sel.i && x.e === sel.e, p = T.players[x.key];
+    return `<div data-k="${x.key}" data-i="${x.i}" data-e="${x.e}" class="${cur ? "cur" : ""}">` +
+      `<span class="${x.ok ? "ok" : "todo"}">${x.ok ? "✓" : "•"}</span> ${fmt(x.t)} ` +
+      `<span style="color:${COL[p.team]}">${teamName(p.team).slice(0, 7)} ${p.number.padStart(2)}</span> ${x.e === "on" ? "on " : "off"}</div>`;
+  }).join("");
+  const c = box.querySelector(".cur"); if (c) c.scrollIntoView({ block: "nearest" });
+}
+$("edges").addEventListener("click", ev => {
+  const d = ev.target.closest("div[data-k]"); if (!d) return;
+  select({ key: d.dataset.k, i: +d.dataset.i, e: d.dataset.e }, true);
+});
+function refresh() { computeCounts(); if (keys.length && cv.clientHeight < HEAD + (keys.length + CROWS) * RH) resize(); refreshSide(); }
+
+// ---------- selected player's box on the video ----------
+const ov = $("ov"), octx = ov.getContext("2d");
+async function loadBoxes(k) {
+  boxKey = k; boxes = {};
+  if (!k) return;
+  const b = await (await fetch("/boxes?key=" + encodeURIComponent(k))).json();
+  if (boxKey === k) boxes = b;
+}
+function drawBox() {
+  if (selKey !== boxKey) loadBoxes(selKey);
+  const cw = v.clientWidth, ch = v.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (ov.width !== Math.round(cw * dpr) || ov.height !== Math.round(ch * dpr)) {
+    ov.width = Math.round(cw * dpr); ov.height = Math.round(ch * dpr);
+    ov.style.width = cw + "px"; ov.style.height = ch + "px";
+  }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, cw, ch);
+  if (!selKey || !v.videoWidth) return;
+  const k = Math.round(v.currentTime * (meta.fps || 10));
+  let b = null;
+  for (const d of [0, -1, 1, -2, 2]) if ((b = boxes[k + d])) break;
+  if (!b) return;
+  // object-fit: contain
+  const sc = Math.min(cw / v.videoWidth, ch / v.videoHeight);
+  const ox = (cw - v.videoWidth * sc) / 2, oy = (ch - v.videoHeight * sc) / 2;
+  const [x0, y0, x1, y1] = b.map(c => c * sc);
+  octx.lineWidth = 3; octx.strokeStyle = "#ffffff"; octx.shadowColor = "#000"; octx.shadowBlur = 4;
+  octx.strokeRect(ox + x0 - 4, oy + y0 - 4, x1 - x0 + 8, y1 - y0 + 8);
+  octx.shadowBlur = 0; octx.font = "600 14px system-ui, sans-serif"; octx.fillStyle = "#ffffff";
+  octx.fillText(selKey, ox + x0 - 4, oy + y1 + 18);
+}
+
+function frame() {
+  if (stopAt !== null && now() >= stopAt) { v.pause(); stopAt = null; }
+  if (!v.paused && !scrub && !ovDrag) follow(now());
+  const t = now();
+  const on = ["A", "B"].map(team => keys.filter(k => T.players[k].team === team &&
+    T.players[k].shifts.some(s => s.on <= t && t < s.off)).map(k => T.players[k].number).join(" "));
+  $("clock").textContent = `${fmt(t)} s  (+${fmt(t - t0)})`;
+  $("clock").title = `on ice — ${teamName("A")}: ${on[0]} | ${teamName("B")}: ${on[1]}`;
+  draw(); drawBox();
+  requestAnimationFrame(frame);
+}
+rate(1);
+load().catch(e => { $("status").textContent = "load failed: " + e.message; $("status").className = "err"; });
+</script>
+</body>
+</html>

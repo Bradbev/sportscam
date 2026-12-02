@@ -1,0 +1,5 @@
+# Shift tracking (st/), on top of requirements-autotrack.txt.
+# The number reader loads PARSeq from torch.hub (baudm/parseq; weights cached in ~/.cache/torch/hub).
+timm
+pytorch-lightning
+nltk
