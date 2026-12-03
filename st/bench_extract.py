@@ -26,7 +26,7 @@ import numpy as np
 
 from af.calibration import load_calibration
 from af.extract_dets import band_matrix, probe
-from .regions import STRIP
+from .regions import game_strip
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -97,7 +97,8 @@ def main():
     w, h, vfps, _ = probe(segs[0][0])
     rot = load_calibration(args.game)[0]["rotation"]
     M, _ = band_matrix(w, h, rot, 0)
-    x0, y0, x1, y1 = STRIP
+    strip = game_strip(args.game)  # STRIP, moved with this game's boards rail
+    x0, y0, x1, y1 = strip
     M = M.copy()
     M[0, 2] -= x0
     M[1, 2] -= y0
@@ -106,7 +107,7 @@ def main():
     out = os.path.join(args.game, "shift_cache", f"bench_{int(args.start)}_{int(args.end)}")
     os.makedirs(os.path.join(out, "crops"), exist_ok=True)
     json.dump({"video": [sg[0] for sg in segs], "segments": segs, "start": args.start, "end": args.end, "fps": args.fps,
-               "strip": STRIP, "rotation": rot}, open(os.path.join(out, "meta.json"), "w"), indent=1)
+               "strip": list(strip), "rotation": rot}, open(os.path.join(out, "meta.json"), "w"), indent=1)
 
     proxy = subprocess.Popen([
         "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{sw // 2}x{sh // 2}",

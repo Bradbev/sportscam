@@ -16,7 +16,6 @@ import cv2
 import numpy as np
 
 from .ledger import default_labels, load_labels, zone_of
-from .regions import STRIP, RAIL
 from .teams import load_tracks
 
 TEAM_COL = {"A": (235, 190, 60), "B": (200, 60, 200), "other": (150, 150, 150)}
@@ -59,7 +58,8 @@ def main():
     by_frame = {}
     for i, f in enumerate(tr.frame):
         by_frame.setdefault(int(f), []).append(i)
-    rail = np.array([((x - STRIP[0]) * SC, (y - STRIP[1]) * SC) for x, y in RAIL], np.int32)
+    rx = np.arange(tr.strip[0], tr.strip[2] + 1, 50)
+    rail = np.stack([(rx - tr.strip[0]) * SC, (tr.rail_y(rx) - tr.strip[1]) * SC], axis=1).astype(np.int32)
     for k in range(k0, k1):
         ok, img = cap.read()
         if not ok:

@@ -29,7 +29,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from st.regions import rail_y
+from st.regions import game_of_cache, rail_from_edges
 from st.teams import classify
 
 from .split import box_class, team_runs
@@ -50,11 +50,10 @@ class Cache:
         self.cls = box_class(self.hsv)
 
     def _zones(self):
-        game = os.path.dirname(os.path.dirname(self.dir))
-        e = np.load(os.path.join(game, "autotrack_cache", "icemask", "ice_edges.npz"))
+        e = np.load(os.path.join(game_of_cache(self.dir), "autotrack_cache", "icemask", "ice_edges.npz"))
         xi = np.clip(self.fx.astype(int), 0, len(e["top"]) - 1)
         top = e["top"][xi] + float(e["band0"])
-        ry = rail_y(self.fx)
+        ry = rail_from_edges(self.fx, e)  # the game's own boards rail (st.regions)
         z = np.full(len(self.fx), "other", "<U5")
         z[(self.fy > top - 10) & (self.fy < ry - ICE_MARGIN)] = "ice"
         z[self.fy > ry + BENCH_MARGIN] = "bench"
@@ -62,7 +61,12 @@ class Cache:
 
 
 def transfer_labels(c, bench_cache):
-    """Identity ('A#17') per detection row, '' where unknown."""
+    """Identity ('A#17') per detection row, '' where unknown. All '' when there are no labels for
+    this game: no bench cache given, it has no labels.json, or it belongs to another game."""
+    game = lambda p: os.path.normcase(os.path.abspath(os.path.dirname(os.path.dirname(p))))
+    if (not bench_cache or not os.path.exists(os.path.join(bench_cache, "labels.json"))
+            or game(bench_cache) != game(c.dir)):
+        return np.full(len(c.frame), "", "<U6")
     d = np.load(os.path.join(bench_cache, "tracks.npz"))
     bm = json.load(open(os.path.join(bench_cache, "meta.json")))
     sx, sy = bm["strip"][:2]
@@ -197,7 +201,7 @@ def main():
     ident = transfer_labels(c, args.labels)
     print(f"{(ident != '').sum()} boxes carry a carried-over identity, {len(set(ident) - {''})} identities")
     tp = os.path.join(args.labels, "truth.json")
-    truth = json.load(open(tp)) if os.path.exists(tp) else None
+    truth = json.load(open(tp)) if (ident != "").any() and os.path.exists(tp) else None  # same game only
     names = args.trackers.split(",") if args.trackers else sorted(
         f[4:-4] for f in os.listdir(args.cache) if f.startswith("tid_") and f.endswith(".npy"))
     rows = []

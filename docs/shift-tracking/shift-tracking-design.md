@@ -272,8 +272,12 @@ truth.
   computed and stored (with their confidence) in `shifts.json`, but they are **not** part of the
   normal review flow. They sit behind a separate key or mode, for when something looks wrong.
   The normal review flow only gains the per-goal power-play question.
-- **One rink, one mount.** Bench, gate and penalty-box regions can be fixed constants, like the
-  scoreboard offsets in autotrack.
+- **One rink, one mount, but not fixed pixels.** The camera's tilt and rotation move a little
+  between games: on 2026-11-22 the boards rail is ~165 px higher in the frame than on
+  2026-11-08. So the rail and the bench strip are placed per game from that game's autotrack ice
+  mask (the foot of the near boards), with the rail at a fixed per-column offset from it
+  (`st/regions.py`: `game_rail`, `game_strip`). On 2026-11-08 this reproduces the hand-measured
+  rail to within 1 px and the same ledger. The bench sections (x ranges) are still constants.
 - **Method: still open.** Two candidates: persistent tracking with numbers attached when they're
   easy (below), and a bench ledger that avoids whole-shift tracking on the ice (below).
 - **Debug view on a switch.** Track ids, number reads with confidence, the identity attached to

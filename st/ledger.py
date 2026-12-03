@@ -23,7 +23,6 @@ from collections import defaultdict
 
 import numpy as np
 
-from .regions import STRIP, rail_y
 from .teams import load_tracks
 
 ICE_MARGIN = 25  # px above the rail line for "on the ice"
@@ -33,7 +32,7 @@ BENCH_MARGIN = 150  # px below the rail line for "on the bench" (bench players' 
 
 def zone_of(tr, rows):
     fx, fy = tr.feet(rows)
-    ry = rail_y(fx)
+    ry = tr.rail_y(fx)  # the game's own rail (st.regions.game_rail)
     return np.where(fy < ry - ICE_MARGIN, "ice", np.where(fy > ry + BENCH_MARGIN, "bench", "unknown"))
 
 
