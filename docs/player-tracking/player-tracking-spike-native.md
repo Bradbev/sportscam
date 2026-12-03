@@ -259,3 +259,73 @@ ByteTrack (colour-cut) has 671 same-team contacts in 5 minutes:
    same-team players seen in the same frame. That needs no labels.
 5. **Not measured:** teammate swaps on the far side, where there are no numbers. The far-ice
    truth task still stands.
+
+## Round 4: joining tracklets
+
+**`python -m pt.join CACHE TRACKER [--ice-only] [--accept 1.5] [--max-gap 5] [--suffix S]`**
+joins colour-cut tracklets into longer tracks. Writes `tid_<TRACKER>_join<S>.npy` and
+`join_<TRACKER><S>.json` (every join with its costs, zone and, from carried-over numbers, its
+truth).
+
+- **Tracklets:** player tracklets only (smoothed jersey class Sharks or Wookies, at least half
+  the boxes on the ice or the bench). 405 for colour-cut ByteTrack in the 5 minutes.
+- **Candidates:** same team; the start 0–5 s after the end; the start's feet reachable from where
+  the end was heading (2 m + 9 m/s × gap). Pixels become metres through the box height (a
+  skater's box is ~1.8 m), which absorbs most of the perspective and lens distortion with no
+  rink calibration. `--ice-only`: both the end and the start on the ice.
+- **Cost:** distance from the predicted point in metres ÷ (1 + gap), + 0.3 × gap, + (1 − cosine)
+  of the frozen appearance means at the two ends.
+- **One global assignment** (Hungarian): each end joins at most one start and each start at
+  most one end, with "no join" at cost `--accept`. Joins that a cheaper option of their end or
+  start would beat (that option taken by another) are left unjoined as ambiguous.
+
+**Truth for a join:** the carried-over numbers nearest the join on each side, if read within
+2 s of it. (A first version took the last and first numbers anywhere on the two tracklets; an
+older read can predate an unseen swap, and it made precision look like 68%.)
+
+### Results
+
+| Joining | joins | checkable: right / wrong | breaks/min Sharks | breaks/min Wookies | swaps (numbers) | median on-ice track | median shift hold |
+|---|---|---|---|---|---|---|---|
+| none (colour-cut ByteTrack) | | | 16.8 | 20.8 | 3 | 7.2 s | 7.8 s |
+| everywhere, accept 1.5 | 191 | 13 / 2 | 9.3 | 10.4 | 11 | 12.9 s | 14.6 s |
+| **ice only, accept 1.5** | 127 | 5 / 0 | 9.8 | 11.3 | **4** | 10.6 s | 12.7 s |
+| ice only, accept 2.0 | 147 | | 8.8 | 10.0 | 4 | 11.3 s | 12.7 s |
+| ice only, accept 2.5 | 154 | | 8.4 | 9.2 | 4 | 11.9 s | 12.7 s |
+| ice only, accept 2.0, gaps to 10 s | 147 | | 8.8 | 10.0 | 4 | 11.3 s | 12.7 s |
+| ice only, accept 1.5, appearance × 2 | 110 | | 9.9 | 12.8 | 4 | 10.1 s | 12.7 s |
+| ice only + "the only candidate either side" up to 3.0 | 130 | 5 / 1 | 9.6 | 11.1 | 4 | 10.5 s | 12.7 s |
+
+No variant holds any of the 19 shifts from "on" to "off".
+
+- **Joining halves the breaks.** About 2 breaks per player per minute become about 1.
+- **Join on the ice only.** Most of the swaps the joins made were at the benches and boards:
+  Wookies 4/63 and 14/24 standing side by side, the crowd at 930–960 s. Ice-only keeps almost
+  all of the gain (9.8/11.3 against 9.3/10.4 breaks/min) at 4 swaps instead of 11. The benches
+  are the ledger's ground anyway, and where numbers are read.
+- **Ice joins look mostly right.** Only 6 of ~130 ice joins have numbers nearby. 15 random ice
+  joins checked by eye (last box of one tracklet, first box of the next): ~11 clearly the same
+  player (often a goalie, or a skater hidden for a moment), 2–3 doubtful (the box moves between
+  two overlapping players), 1 a spectator at the glass.
+- **Local joining has hit its limit.** Of the 117 on-ice ends left unjoined (accept 1.5, all
+  zones), 89 had a candidate within reach that cost more than `accept`, 23 lost their best
+  candidate to another end, and only 5 had no later tracklet within 5 s. Longer gaps add
+  nothing; a higher threshold adds a few joins; more weight on the frozen appearance loses
+  joins.
+
+### What this says
+
+1. **Short-range joining is worth doing** (ice only, accept 1.5–2.5): it halves the breaks with
+   little added swapping.
+2. **The rest needs global evidence**, not a better local cost. The remaining ~1 break per player
+   per minute sits at contacts where 2–3 tracklets end and start together and motion can't tell
+   them apart. What can:
+   - **Head count:** each team has 5 skaters and a goalie on the ice, so at any moment about 6
+     of its tracks should be live. Assigning tracklets to ~6 "slots" per team over a shift (min-
+     cost flow) forces every on-ice end to continue somewhere.
+   - **Number reads as anchors:** a read anywhere on a chain names the whole chain, and two
+     reads of different numbers forbid a join.
+   - **Appearance fine-tuned on the game**, for the contacts motion can't settle.
+3. **Shift hold doesn't move past ~13–15 s**, because a shift still breaks once or twice somewhere
+   and the hold stops at the first break. The slot assignment above is what can carry a player
+   through a whole shift.

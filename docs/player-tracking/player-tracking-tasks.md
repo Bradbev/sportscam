@@ -1,7 +1,8 @@
 # Player tracking: tasks
 
 ## TODO
-- Offline stitching of cut BoT-SORT/ByteTrack tracks (team, gap, motion; closed set from the ledger), scored by shift hold and swaps
+- Slot assignment per team over a shift (min-cost flow: ~5 skaters + goalie live at once), on top of the ice-only joins
+- Number reads as anchors in joining: a read names its chain; two different reads forbid a join
 - Team colours fitted per game (2-cluster + referee) instead of 2026-11-08 constants; goalies handled separately
 - Appearance fine-tuned per game without labels (positives along a tracklet, negatives from same-team players in the same frame), for the joining step
 - Duplicate boxes on one player (two overlapping tracks of the same person): merge before joining
@@ -21,3 +22,4 @@
 - Cut tracks where the jersey colour changes (pt/split.py): removes all cross-team swaps (37 per 5 min for ByteTrack) for ~3 more breaks per team per minute
 - Per-box debug overlay (box colour = that frame's class, numbers only where read) and a whole-ice team-swap score
 - Same-team swaps with a frozen DINOv2 embedding at contacts (pt/embed.py, pt/swaps.py): fixing makes swaps worse (3 -> 9); cutting costs as much as it saves; teammate identity moves to the joining step
+- Local tracklet joining (pt/join.py): global assignment of ends to starts on motion, gap and appearance; ice only halves the breaks (16.8/20.8 -> 9.8/11.3 per team-minute) for 3 -> 4 swaps; no shift held whole yet
