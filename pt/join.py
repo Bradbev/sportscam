@@ -36,6 +36,8 @@ from collections import Counter
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from st.regions import game_of_cache
+
 from .split import box_class, team_runs
 
 SKATER_M = 1.8  # a skater's box is about this tall, in metres
@@ -140,7 +142,7 @@ def run(cache, tracker, max_gap=5.0, w_app=1.0, accept=1.5, ident=None, margin=0
     tid = np.load(os.path.join(cache, f"tid_{tracker}.npy"))
     emb = np.load(os.path.join(cache, "emb.npy"))
     has_emb = np.abs(emb).sum(axis=1) > 0
-    cls = box_class(d["hsv"])
+    cls = box_class(d["hsv"], game_of_cache(cache))
     from .score import Cache
     zone = Cache(cache).zone
     _, clean = contacts(d["frame"], d["box"], tid, cls, 1.1)  # only the clean flags

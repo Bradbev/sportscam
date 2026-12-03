@@ -32,6 +32,8 @@ from collections import Counter
 
 import numpy as np
 
+from st.regions import game_of_cache
+
 from .split import box_class
 
 CLEAN_IOU = 0.1  # a box is "clean" (its embedding is its own) if it overlaps no other box more than this
@@ -97,7 +99,7 @@ def run(cache, tracker, mode="fix", margin=0.03, window=1.5, iou_min=0.3, min_cl
     frame, t, box = d["frame"], d["t"], d["box"]
     emb = np.load(os.path.join(cache, "emb.npy"))
     has_emb = np.abs(emb).sum(axis=1) > 0
-    cls = box_class(d["hsv"])
+    cls = box_class(d["hsv"], game_of_cache(cache))
     tid = np.load(os.path.join(cache, f"tid_{tracker}.npy")).copy()
     eps, clean = contacts(frame, box, tid, cls, iou_min)
     fps = 25.0

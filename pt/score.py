@@ -30,7 +30,6 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from st.regions import game_of_cache, rail_from_edges
-from st.teams import classify
 
 from .split import box_class, team_runs
 
@@ -47,7 +46,7 @@ class Cache:
         self.fx = 0.5 * (self.box[:, 0] + self.box[:, 2]) + x0  # feet, base-rotation frame
         self.fy = self.box[:, 3] + y0
         self.zone = self._zones()
-        self.cls = box_class(self.hsv)
+        self.cls = box_class(self.hsv, game_of_cache(cache))
 
     def _zones(self):
         e = np.load(os.path.join(game_of_cache(self.dir), "autotrack_cache", "icemask", "ice_edges.npz"))
@@ -122,8 +121,9 @@ def score(c, tid, ident, truth, edge_px=150, verbose=False):
         if len(ice) < 25:
             continue
         ice_d.append(c.t[ice[-1]] - c.t[ice[0]])
-        team = classify(np.median(c.hsv[r], axis=0))
-        if team == "other":
+        runs = team_runs(c.t[r], c.cls[r])  # the game's colour profile; the longest run decides
+        team = max(runs, key=lambda x: x[2] - x[1])[0]
+        if team not in ("A", "B"):
             continue
         for end, ok_t in ((r[0], c.t[r[0]] > c.t.min() + 0.5), (r[-1], c.t[r[-1]] < c.t.max() - 0.5)):
             if ok_t and c.zone[end] == "ice" and edge_px < c.fx[end] < w - edge_px:

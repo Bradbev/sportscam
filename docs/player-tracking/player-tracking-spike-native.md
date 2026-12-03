@@ -329,3 +329,74 @@ No variant holds any of the 19 shifts from "on" to "off".
 3. **Shift hold doesn't move past ~13–15 s**, because a shift still breaks once or twice somewhere
    and the hold stops at the first break. The slot assignment above is what can carry a player
    through a whole shift.
+
+## Round 5: a busier bench (2026-11-22, Sharks v Rink Rats, 1000–1300 s)
+
+The same pipeline on a game with a much fuller bench, with no labels (no number reads were
+carried over, so swaps, shift hold and join truth can't be measured; the debug clips are the
+check). Detection 41 min, appearance 23 min, the rest a few minutes.
+
+**Two things didn't carry over between games:**
+
+- **Fixed pixel regions.** The camera's tilt changed: the boards rail is ~165 px higher in the
+  frame than on 2026-11-08. The rail and the bench strip are now placed per game from the game's
+  autotrack ice mask (`st/regions.py`: `game_rail`, `game_strip`), for both `st/` and `pt/`.
+  On 2026-11-08 this reproduces the hand-measured rail within 1 px and the same ledger.
+- **Jersey colours.** Rink Rats wear black with a large gold logo, so on the ice their torso reads
+  warm and mid-bright (H ~15, S 50–80, V 60–120), not black; their referees are also brighter.
+  With the 2026-11-08 rules 39% of on-ice boxes were unknown. `pt/split.py` now has a hand-set
+  colour profile per game folder (`PROFILES`): 26% unknown on the ice.
+
+**Scoring change:** a track's team for counting breaks is now the label of its longest smoothed
+colour run with the game's profile (was `st.teams.classify` on the track's median colour, which
+only knows 2026-11-08). That moves 2026-11-08's numbers (colour-cut ByteTrack 16.8/20.8 →
+21.2/21.9 breaks per team-minute); both games below use the new rule.
+
+| | 2026-11-08 | 2026-11-22 |
+|---|---|---|
+| people in view per frame | 43 (bench 10) | 49 (bench 17) |
+| cross-team swaps the colour cut removes (ByteTrack) | 37 | 54 |
+| colour-cut ByteTrack: breaks/min Sharks / opponent | 21.2 / 21.9 | 23.2 / 31.4 |
+| median on-ice track | 7.2 s | 6.6 s |
+| + ice-only joins, accept 1.5: joins | 127 | 171 |
+| breaks/min Sharks / opponent | 12.0 / 11.6 | 12.7 / 18.6 |
+| median on-ice track | 10.6 s | 9.5 s |
+| + ice-only joins, accept 2.0: breaks/min | 10.6 / 10.1 | 11.7 / 17.6 |
+
+- **The busier bench barely matters on the ice.** The Sharks track as well as in the first game.
+  The extra people are on the bench, where tracks aren't trusted anyway.
+- **The opponent breaks ~50% more**, which fits their colour being harder to read (more
+  unknown boxes, so fewer team checks to cut and gate on).
+- **Colour cuts by eye:** 15 of 16 sampled on-ice Shark/Rink Rat cuts are real swaps. Off the ice
+  they're worse: Sharks in the bench shadow read as the dark team, and a person printed on a
+  boards advert is detected and flickers between classes. Neither touches the on-ice numbers;
+  both belong to fitting colours per game.
+
+Debug clips: `D:\RawVideo\2026-11-22-Sharks\track_cache\dets_1000_1300\debug_bytetrack_split.mp4`
+and `debug_bytetrack_split_join_ice.mp4`.
+
+## Round 6: detection at lower cost (tiles, scaled-down passes)
+
+**`python -m pt.tiles GAME START END [--every 2]`** runs, on one frame every 2 s (150 frames
+per game), the full-resolution pass (4799 × 1700 at imgsz 4800, what `pt.extract` does) and
+cheaper variants, and scores each against the full pass on the same frames: recall of its boxes
+with conf ≥ 0.3 (IoU ≥ 0.5), by box height and zone. FP16, GPU time only, RTX 4080.
+
+| variant | ms/frame 11-08 / 11-22 | recall 11-08 / 11-22 | boxes < 60 px tall | on the ice |
+|---|---|---|---|---|
+| full, imgsz 4800 (reference) | 204 / 194 | – | – | – |
+| 1280 tiles (5 × 2, ≥ 256 px overlap) | 359 / 336 | 99.7% / 99.0% | 99.6% / 99.2% | 100% / 99.7% |
+| whole band, imgsz 3200 | 80 / 74 | 99.1% / 98.9% | 98.9% / 98.7% | 99.6% / 99.5% |
+| whole band, imgsz 2560 | 52 / 49 | 97.7% / 96.4% | 96.1% / 87.9% | 99.4% / 93.0% |
+| whole band, imgsz 1920 | 35 / 34 | 86.5% / 88.1% | 56.7% / 50.9% | 99.2% / 85.9% |
+
+- **Tiles cost more, not less.** Covering 1700 px of height with 1280 px tiles takes two rows
+  overlapping by ~860 px, so ten tiles are ~2× the band's pixels. They find the same people as
+  the full pass (0.1–0.5 extra boxes per frame), so they buy nothing here. Tiles only pay when the
+  model would otherwise be run on a downscaled frame.
+- **imgsz 3200 is the sweet spot**: 99% of the full pass's boxes, including the far-side skaters,
+  at ~2.5× less GPU time. At 2560 the far side starts to go on 2026-11-22 (88% of small boxes,
+  93% on the ice); at 1920 half the far skaters are lost.
+- **Inference isn't the whole cost.** `pt.extract` runs at ~3 fps (~330 ms a frame) of which
+  ~200 ms is inference; decode, warp, torso colour and the proxy encode are the rest, and run in
+  series with it. At imgsz 3200 expect ~5 fps unless that work is overlapped too.

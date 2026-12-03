@@ -27,16 +27,44 @@ import sys
 
 import numpy as np
 
+from st.regions import game_of_cache
+
 WINDOW = 13
 
 
-def box_class(hsv):
-    """Per box: 'A' light blue, 'B' black, 'R' referee, 'u' unknown (2026-11-08 colours)."""
+def _sharks(h, s, v):
+    return (h >= 95) & (h <= 118) & (s >= 40) & (v >= 50)
+
+
+# Hand-set colour profiles per game folder name (a per-game fitted colour model is a task).
+# Each: [(class, rule(h, s, v) -> bool mask)], applied in order to boxes still unknown.
+PROFILES = {
+    # Sharks light blue; Wookies plain black; referees warm grey, V ~95-170
+    "2026-11-08": [
+        ("A", _sharks),
+        ("B", lambda h, s, v: v < 60),
+        ("R", lambda h, s, v: ((h < 30) | (h > 150)) & (s < 60) & (v >= 95)),
+    ],
+    # Rink Rats: black with a big gold logo, so the torso median is warmer and brighter on the ice
+    # (H ~15, S 50-80, V 60-120); the referees are brighter than on 2026-11-08 (V ~140-200).
+    "2026-11-22-Sharks": [
+        ("A", _sharks),
+        ("B", lambda h, s, v: (v < 60) | ((h < 35) & (s >= 45) & (v < 130))),
+        ("R", lambda h, s, v: ((h < 30) | (h > 150)) & (s < 55) & (v >= 140)),
+    ],
+}
+DEFAULT_PROFILE = "2026-11-08"
+
+
+def box_class(hsv, game=None):
+    """Per box: 'A' Sharks (light blue), 'B' the opponent, 'R' referee, 'u' unknown, with the
+    colour profile of the game folder `game` (default: 2026-11-08's)."""
+    name = os.path.basename(os.path.normpath(game)) if game else DEFAULT_PROFILE
+    rules = PROFILES.get(name, PROFILES[DEFAULT_PROFILE])
     h, s, v = hsv[:, 0], hsv[:, 1], hsv[:, 2]
     out = np.full(len(hsv), "u", "<U1")
-    out[(h >= 95) & (h <= 118) & (s >= 40) & (v >= 50)] = "A"
-    out[(v < 60) & (out == "u")] = "B"
-    out[((h < 30) | (h > 150)) & (s < 60) & (v >= 95) & (out == "u")] = "R"
+    for lab, rule in rules:
+        out[rule(h, s, v) & (out == "u")] = lab
     return out
 
 
@@ -94,8 +122,8 @@ def team_runs(t, team, min_team=1.0, min_ref=3.0):
     return runs
 
 
-def split(t, tid, hsv, min_team=1.0, min_ref=3.0):
-    team = box_class(hsv)
+def split(t, tid, hsv, min_team=1.0, min_ref=3.0, game=None):
+    team = box_class(hsv, game)
     out = tid.copy()
     nxt = int(tid.max()) + 1
     cuts = 0
@@ -119,7 +147,7 @@ def main():
     args = ap.parse_args()
     d = np.load(os.path.join(args.cache, "dets.npz"))
     tid = np.load(os.path.join(args.cache, f"tid_{args.tracker}.npy"))
-    out, cuts = split(d["t"], tid, d["hsv"], args.min_team, args.min_ref)
+    out, cuts = split(d["t"], tid, d["hsv"], args.min_team, args.min_ref, game_of_cache(args.cache))
     np.save(os.path.join(args.cache, f"tid_{args.tracker}_split.npy"), out)
     print(f"{args.tracker}: {cuts} cuts, {len(np.unique(tid[tid >= 0]))} -> {len(np.unique(out[out >= 0]))} tracks")
 
